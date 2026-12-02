@@ -15,7 +15,8 @@
 import pytest
 import click
 
-from git_system_follower.utils.cli import _normalize_extra_args
+from git_system_follower.typings.cli import ExtraParam
+from git_system_follower.utils.cli import ExpandedType, _normalize_extra_args
 
 
 EXTRA = '--extra'
@@ -73,8 +74,26 @@ def test_normalize_extra_multiple():
 
 
 @pytest.mark.unit
+def test_normalize_extra_no_expanded_before_gear():
+    """ --extra without expanded flag does not consume a following positional gear """
+    result = _normalize_extra_args([EXTRA, 'NAME', 'value', 'masked', 'packages/my-gear@1.0.0'])
+    assert result == [EXTRA, 'NAME', 'value', 'masked', '', 'packages/my-gear@1.0.0']
+
+
+@pytest.mark.unit
+def test_normalize_extra_external_no_expanded_before_gear():
+    """ --extra-external without expanded flag does not consume a following positional gear """
+    result = _normalize_extra_args([
+        EXTRA_EXTERNAL, 'APP_NAME', 'app-name', 'no-masked', 'packages/my-gear@1.0.0'
+    ])
+    assert result == [
+        EXTRA_EXTERNAL, 'APP_NAME', 'app-name', 'no-masked', '', 'packages/my-gear@1.0.0'
+    ]
+
+
+@pytest.mark.unit
 def test_normalize_extra_invalid_expanded_value():
-    """ Invalid expanded value raises BadParameter with clear message """
+    """ Invalid expanded value still raises BadParameter with clear message """
     with pytest.raises(click.BadParameter) as exc_info:
         _normalize_extra_args([EXTRA, 'NAME', 'value', 'masked', 'ALU'])
     assert "'ALU' is not one of 'expanded', 'no-expanded'." in str(exc_info.value)
@@ -82,9 +101,26 @@ def test_normalize_extra_invalid_expanded_value():
 
 @pytest.mark.unit
 def test_normalize_extra_external_invalid_expanded_value():
-    """ Invalid expanded value for --extra-external raises BadParameter """
+    """ Invalid expanded value for --extra-external still raises BadParameter """
     with pytest.raises(click.BadParameter) as exc_info:
         _normalize_extra_args([EXTRA_EXTERNAL, 'APP_NAME', 'app-name', 'no-masked', 'ALU'])
+    assert "'ALU' is not one of 'expanded', 'no-expanded'." in str(exc_info.value)
+
+
+@pytest.mark.unit
+def test_extra_param_str_shows_expanded_state():
+    """ Log output distinguishes expanded, no-expanded and omitted """
+    base = dict(name='TEST', value='123', masked=False)
+    assert str(ExtraParam(**base, expanded=True)) == 'TEST=123 (expanded)'
+    assert str(ExtraParam(**base, expanded=False)) == 'TEST=123 (no-expanded)'
+    assert str(ExtraParam(**base, expanded=None)) == 'TEST=123'
+
+
+@pytest.mark.unit
+def test_expanded_type_rejects_invalid_value():
+    """ ExpandedType still rejects an explicitly converted invalid value """
+    with pytest.raises(click.BadParameter) as exc_info:
+        ExpandedType().convert('ALU', None, None)
     assert "'ALU' is not one of 'expanded', 'no-expanded'." in str(exc_info.value)
 
 

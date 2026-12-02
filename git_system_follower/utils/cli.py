@@ -102,8 +102,22 @@ _EXTRA_FLAGS = ('--extra', '--extra-external')
 _EXPANDED_CHOICES = ('expanded', 'no-expanded')
 
 
+def _is_gear_arg(value: str) -> bool:
+    """ Check whether the token can be parsed as a gear specification by the package plugins """
+    try:
+        plugin_manager.process(value)
+    except Exception:
+        return False
+    return True
+
+
 def _normalize_extra_args(args: list[str]) -> list[str]:
-    """ Make the 4th value of --extra/--extra-external optional: append an empty value when it is omitted """
+    """ Make the 4th value of --extra/--extra-external optional: append an empty value when it is omitted
+
+    The optional value is consumed only when it is exactly `expanded` or `no-expanded`.
+    A following gear or option is left for Click to place, so an omitted `expanded`
+    never consumes a positional gear. Anything else is still rejected as an invalid flag.
+    """
     result: list[str] = []
     i = 0
     while i < len(args):
@@ -117,19 +131,20 @@ def _normalize_extra_args(args: list[str]) -> list[str]:
         i += len(chunk)
         if len(chunk) < 3:
             continue
-        if i < len(args):
-            if args[i].startswith("-"):
-                result.append('')
-            elif args[i].lower() in _EXPANDED_CHOICES:
-                result.append(args[i])
-                i += 1
-            else:
-                raise click.BadParameter(
-                    f"{args[i]!r} is not one of 'expanded', 'no-expanded'.",
-                    param_hint='--extra/--extra-external expanded flag'
-                )
-        else:
+        if i >= len(args):
             result.append('')
+            continue
+        candidate = args[i]
+        if candidate.lower() in _EXPANDED_CHOICES:
+            result.append(candidate)
+            i += 1
+        elif candidate.startswith('-') or _is_gear_arg(candidate):
+            result.append('')
+        else:
+            raise click.BadParameter(
+                f"{candidate!r} is not one of 'expanded', 'no-expanded'.",
+                param_hint='--extra/--extra-external expanded flag'
+            )
     return result
 
 

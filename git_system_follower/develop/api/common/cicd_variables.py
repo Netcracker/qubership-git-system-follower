@@ -29,6 +29,23 @@ from git_system_follower.package.cicd_variables import (
 __all__ = ['CICDVariable', 'create_variable', 'delete_variable']
 
 
+def _apply_extra_expanded(parameters: Parameters, variable: CICDVariable) -> CICDVariable:
+    """ Use the `expanded` value passed by the user when the package did not provide one
+
+    Old package APIs create variables without the `expanded` field. In that case the
+    CLI value (`--extra NAME VALUE MASKED expanded/no-expanded`) must still be honored
+    instead of falling back to the GitLab-version default.
+
+    An explicitly provided package value always wins.
+    """
+    if variable.get('expanded') is not None:
+        return variable
+    extra = parameters.extras.get(variable['name'])
+    if extra is None or extra.expanded is None:
+        return variable
+    return {**variable, 'expanded': extra.expanded}
+
+
 def create_variable(parameters: Parameters, variable: CICDVariable, *, is_force: bool = False) -> CICDVariable:
     """ Create CI/CD variable using gitlab REST API
 
@@ -50,6 +67,7 @@ def create_variable(parameters: Parameters, variable: CICDVariable, *, is_force:
 
     :return: creation response if variable is created
     """
+    variable = _apply_extra_expanded(parameters, variable)
     system_params = parameters._Parameters__system_params
     if variable['name'] in system_params.created_cicd_vars_names:
         raise PackageCICDVariablePolicyError(

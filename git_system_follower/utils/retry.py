@@ -50,3 +50,76 @@ def retry(max_retries: int = 5, *, output_func: Callable = print, error_output_f
                 output_func(f'There is been an error. Retry №{count}')
         return wrapper_retry
     return decorator_retry
+
+
+def wait_until(
+    check_fn: Callable[[], bool],
+    *,
+    poll_interval: int = 5,
+    max_wait: int = 30,
+    error_msg: str = '',
+    success_msg: str | None = None,
+    sleep_fn: Callable[[int], None] | None = None,
+    on_retry: Callable[[int, int], None] | None = None,
+) -> bool:
+    """Wait until check_fn returns True or max_wait is exceeded.
+
+    Polls check_fn every poll_interval seconds, including a final check at the
+    max_wait boundary (30s / 5s -> 7 checks: t=0, 5, ..., 30).
+    Useful for waiting for resources to become available (branches, tags, pipelines, etc.).
+
+    :param check_fn: Callable that returns True when the desired condition is met.
+                     If it raises an exception, the exception is caught and retry continues.
+    :param poll_interval: Seconds between each poll (default: 5, matches BRANCH_POLL_WAIT)
+    :param max_wait: Maximum total seconds to wait (default: 30, matches BRANCH_MAX_WAIT)
+    :param error_msg: Message to log when max_wait is exceeded (optional)
+    :param success_msg: Message to log when condition is met (optional)
+    :param sleep_fn: Function to sleep for poll_interval seconds. If None, uses time.sleep.
+                     Pass time.sleep or a mock for testing.
+    :param on_retry: Optional callback ``(attempt, elapsed_seconds)`` invoked before each
+                     wait. When omitted, a generic message is printed.
+    :return: True if check_fn returned True within max_wait, False if max_wait exceeded
+    """
+    import time as _time
+
+    if sleep_fn is None:
+        sleep_fn = _time.sleep
+
+    total = 0
+    attempt = 0
+
+    while True:
+        attempt += 1
+        try:
+            result = check_fn()
+            if result:
+                if success_msg:
+                    print(success_msg)
+                return True
+        except Exception:
+            # If check_fn raises, we retry (same behavior as _wait_for_branch)
+            pass
+
+        # A failed check at the exact max_wait boundary still counts as an
+        # attempt, matching the original _wait_for_branch loop (30s / 5s -> 7
+        # checks). The sleep is what would push us over budget.
+        if total >= max_wait:
+            break
+
+        if on_retry is not None:
+            on_retry(attempt, total)
+        else:
+            if attempt == 1:
+                print(
+                    f'Waiting for condition (max {max_wait}s, polling every {poll_interval}s)...'
+                )
+            print(
+                f'Condition not met yet (attempt {attempt}, elapsed {total}s)... '
+            )
+
+        sleep_fn(poll_interval)
+        total += poll_interval
+
+    if error_msg:
+        print(error_msg)
+    return False

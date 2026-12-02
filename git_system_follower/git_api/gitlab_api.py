@@ -27,7 +27,7 @@ from git_system_follower.errors import RemoteRepositoryError, HashesMismatch
 from git_system_follower.states import StateFile
 from git_system_follower.package.cicd_variables import get_cicd_variables_safely
 from git_system_follower.package.webhooks import get_webhooks_safely
-from git_system_follower.utils.retry import NeedRetry
+from git_system_follower.utils.retry import NeedRetry, wait_until
 
 __all__ = ['get_gitlab', 'get_project', 'get_states', 'get_states_or_exit', 'create_mr',
     'merge_mr', 'merge_mr_and_wait', 'wait_for_pipeline', 'wait_for_validation_pipeline',
@@ -84,6 +84,18 @@ def get_project(instance: Gitlab, url: str) -> Project:
     return project
 
 
+def _branch_exists(project: Project, branch: str) -> bool:
+    """Check if a branch exists via direct ref resolution.
+
+    :return: True if branch exists, False if GitlabGetError
+    """
+    try:
+        project.branches.get(branch)
+        return True
+    except gitlab.exceptions.GitlabGetError:
+        return False
+
+
 def _wait_for_branch(project: Project, branch: str) -> None:
     """ Wait until `branch` is resolvable via direct ref resolution.
 
@@ -99,21 +111,7 @@ def _wait_for_branch(project: Project, branch: str) -> None:
     :param branch: branch name to wait for
     :raises RemoteRepositoryError: if the branch never appears
     """
-    total = 0
-    attempt = 0
-    while True:
-        attempt += 1
-        try:
-            project.branches.get(branch)
-            return
-        except gitlab.exceptions.GitlabGetError:
-            pass
-        remaining = BRANCH_MAX_WAIT - total
-        if remaining <= 0:
-            raise RemoteRepositoryError(
-                f'Branch {branch} not found. '
-                f'Please ensure the branch exists in the remote repository and try again.'
-            )
+    def _log_retry(attempt: int, total: int) -> None:
         if attempt == 1:
             logger.info(
                 f'Branch {branch} not found yet, waiting for it to appear in the remote repository '
@@ -122,8 +120,19 @@ def _wait_for_branch(project: Project, branch: str) -> None:
         logger.info(
             f'Branch {branch} not found yet (attempt {attempt}, elapsed {total}s)... '
         )
-        sleep(BRANCH_POLL_WAIT)
-        total += BRANCH_POLL_WAIT
+
+    found = wait_until(
+        check_fn=lambda: _branch_exists(project, branch),
+        poll_interval=BRANCH_POLL_WAIT,
+        max_wait=BRANCH_MAX_WAIT,
+        sleep_fn=sleep,
+        on_retry=_log_retry,
+    )
+    if not found:
+        raise RemoteRepositoryError(
+            f'Branch {branch} not found. '
+            f'Please ensure the branch exists in the remote repository and try again.'
+        )
 
 
 def get_states(project: Project, branches: tuple[str, ...],

@@ -15,7 +15,9 @@
 import pytest
 from unittest.mock import Mock
 
+from git_system_follower.develop.api.common.cicd_variables import _apply_extra_expanded
 from git_system_follower.package import cicd_variables
+from git_system_follower.typings.cli import ExtraParam
 from git_system_follower.utils import cicd_utils
 
 
@@ -67,6 +69,59 @@ def test_variable_creation_and_deletion(key, value, env, is_masked):
     )
     project_delete.variables.list.assert_called_once_with(iterator=True)
     project_delete.variables.delete.assert_called_once_with(key)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("expanded", [True, False])
+def test_apply_extra_expanded_uses_cli_value_for_old_package(expanded):
+    """ Old packages omit `expanded`; the CLI value must still be applied """
+    parameters = Mock(extras={
+        'TEST': ExtraParam(name='TEST', value='123', masked=False, expanded=expanded)
+    })
+    variable = cicd_variables.CICDVariable(name='TEST', value='123', env='*', masked=False)
+
+    result = _apply_extra_expanded(parameters, variable)
+
+    assert result['expanded'] is expanded
+
+
+@pytest.mark.unit
+def test_apply_extra_expanded_keeps_default_when_cli_omitted():
+    """ Without a CLI value the variable keeps its GitLab-version default """
+    parameters = Mock(extras={
+        'TEST': ExtraParam(name='TEST', value='123', masked=False, expanded=None)
+    })
+    variable = cicd_variables.CICDVariable(name='TEST', value='123', env='*', masked=False)
+
+    result = _apply_extra_expanded(parameters, variable)
+
+    assert 'expanded' not in result
+
+
+@pytest.mark.unit
+def test_apply_extra_expanded_keeps_package_value():
+    """ A value explicitly set by the package wins over the CLI value """
+    parameters = Mock(extras={
+        'TEST': ExtraParam(name='TEST', value='123', masked=False, expanded=False)
+    })
+    variable = cicd_variables.CICDVariable(
+        name='TEST', value='123', env='*', masked=False, expanded=True
+    )
+
+    result = _apply_extra_expanded(parameters, variable)
+
+    assert result['expanded'] is True
+
+
+@pytest.mark.unit
+def test_apply_extra_expanded_without_matching_extra():
+    """ A variable not created from an extra parameter is unchanged """
+    parameters = Mock(extras={})
+    variable = cicd_variables.CICDVariable(name='TEST', value='123', env='*', masked=False)
+
+    result = _apply_extra_expanded(parameters, variable)
+
+    assert 'expanded' not in result
 
 
 @pytest.mark.unit
@@ -168,6 +223,92 @@ def test_create_variable_uses_list_iterator_when_variable_exists():
     cicd_variables.create_variable(project, variable, is_force=False)
 
     project.variables.list.assert_called_once_with(iterator=True)
+    project.variables.create.assert_not_called()
+
+
+@pytest.mark.unit
+def test_create_variable_updates_expanded_when_value_matches():
+    """ An explicit `no-expanded` must update a same-value variable that is expanded """
+    project = Mock()
+
+    existing = Mock()
+    existing.key = "existing_var"
+    existing.value = "same_value"
+    existing.environment_scope = "*"
+    existing.masked = False
+    existing.raw = False  # currently expanded
+    project.variables.list.return_value = iter([existing])
+
+    variable = cicd_variables.CICDVariable(
+        name="existing_var", value="same_value", env="*", masked=False, expanded=False
+    )
+
+    cicd_variables.create_variable(project, variable, is_force=False)
+
+    assert existing.raw is True
+    existing.save.assert_called_once()
+    project.variables.create.assert_not_called()
+
+
+@pytest.mark.unit
+def test_create_variable_force_does_not_rewrite_matching_raw():
+    """ A forced value update must not send `raw` when the expansion state already matches """
+
+    class TrackedRemoteVariable:
+        def __init__(self):
+            object.__setattr__(self, 'raw_changes', [])
+            self.key = "existing_var"
+            self.value = "old_value"
+            self.environment_scope = "*"
+            self.masked = False
+            self.raw = True  # already not expanded
+            self.saved = False
+
+        def __setattr__(self, name, value):
+            if name == 'raw' and 'raw' in self.__dict__:
+                self.raw_changes.append(value)
+            super().__setattr__(name, value)
+
+        def save(self):
+            self.saved = True
+
+    project = Mock()
+    existing = TrackedRemoteVariable()
+    project.variables.list.return_value = iter([existing])
+
+    variable = cicd_variables.CICDVariable(
+        name="existing_var", value="new_value", env="*", masked=False, expanded=False
+    )
+
+    result = cicd_variables.create_variable(project, variable, is_force=True)
+
+    assert existing.value == "new_value"
+    assert existing.raw_changes == []
+    assert existing.saved is True
+    assert result['expanded'] is False
+    project.variables.create.assert_not_called()
+
+
+@pytest.mark.unit
+def test_create_variable_skips_when_value_and_expanded_match():
+    """ No update is needed when both value and expanded state already match """
+    project = Mock()
+
+    existing = Mock()
+    existing.key = "existing_var"
+    existing.value = "same_value"
+    existing.environment_scope = "*"
+    existing.masked = False
+    existing.raw = True  # already not expanded
+    project.variables.list.return_value = iter([existing])
+
+    variable = cicd_variables.CICDVariable(
+        name="existing_var", value="same_value", env="*", masked=False, expanded=False
+    )
+
+    cicd_variables.create_variable(project, variable, is_force=False)
+
+    existing.save.assert_not_called()
     project.variables.create.assert_not_called()
 
 

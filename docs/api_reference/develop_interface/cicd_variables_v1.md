@@ -51,6 +51,16 @@ If `is_force` parameter is `True`, then it will necessarily be force to create C
       1. CI/CD variables values doesn't match: overwrite this CI/CD variable, notification of this (warning)
       2. CI/CD variables values content matches: notification of this (info)
 
+`expanded` is optional. The value is chosen in this order:
+
+1. `expanded` set on the `CICDVariable` by the package.
+2. `expanded`/`no-expanded` passed with the matching `--extra`/`--extra-external`.
+3. The GitLab-version default (the same default the GitLab server uses): expanded
+   before 18.6 (`raw=false`), not expanded since 18.6 (`raw=true`).
+
+Passing `expanded`/`no-expanded` therefore overrides the GitLab-version default on
+every GitLab version. If it is omitted, the GitLab-version default is used.
+
 #### Arguments
 | Name         | Type           | Description                                    |
 |--------------|----------------|------------------------------------------------|

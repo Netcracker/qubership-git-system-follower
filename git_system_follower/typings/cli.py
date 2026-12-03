@@ -91,7 +91,10 @@ class ExtraParam(NamedTuple):
     managed_by: str = 'gsf'
 
     def __str__(self):
-        expanded_str = ' (expanded)' if self.expanded else ''
+        if self.expanded is None:
+            expanded_str = ''
+        else:
+            expanded_str = ' (expanded)' if self.expanded else ' (no-expanded)'
         return f"{self.name}={'*****' if self.masked else self.value}{expanded_str}"
 
 

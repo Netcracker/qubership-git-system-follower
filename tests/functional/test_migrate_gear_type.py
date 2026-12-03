@@ -194,7 +194,8 @@ vcr_instance.register_matcher("uri_no_host", path_matcher)
 def test_migrate_simple_complex(mock_get_git_clone, caplog):
     mock_git_clone = _get_git_clone_mock(mock_get_git_clone.return_value)
     mock_get_git_clone.return_value = mock_git_clone
-    extras = build_extras('test1', '1', False)
+    # This scenario is not about variable expansion, so leave it at the omitted default.
+    extras = build_extras('test1', '1', False, expanded=None)
     for is_autoheal in [False, True]:
         for is_force in [False, True]:
             states = get_states_cfg()
@@ -210,7 +211,8 @@ def test_migrate_simple_complex(mock_get_git_clone, caplog):
 def test_migrate_complex_simple(mock_get_git_clone, caplog):
     mock_git_clone = _get_git_clone_mock(mock_get_git_clone.return_value)
     mock_get_git_clone.return_value = mock_git_clone
-    extras = build_extras('test1', '1', False)
+    # This scenario is not about variable expansion, so leave it at the omitted default.
+    extras = build_extras('test1', '1', False, expanded=None)
     for is_autoheal in [False, True]:
         for is_force in [False, True]:
             states = get_states_cfg()

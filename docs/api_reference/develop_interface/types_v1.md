@@ -68,7 +68,7 @@ class ExtraParam(NamedTuple):
     name: str
     value: str
     masked: bool
-    expanded: bool
+    expanded: bool | None
     managed_by: str
 ```
 Extra parameter information
@@ -80,7 +80,7 @@ Extra parameter information
 | `name`       | `str`  | extra parameter name                      |
 | `value`      | `str`  | extra parameter value                     |
 | `masked`     | `bool` | whether to mask a extra parameter in logs |
-| `expanded`   | `bool` | whether variable references are expanded  |
+| `expanded`   | `bool \| None` | whether variable references are expanded; `None` means server default |
 | `managed_by` | `str`  | managed by gsf or external like CI token  |
 
 #### Default behavior across GitLab versions
@@ -107,8 +107,8 @@ To force the behavior regardless of GitLab version, pass it explicitly:
 ExtraParamName = str
 ExtraParams = dict[ExtraParamName, ExtraParam]
 ```
-Extra parameters which have been passed in git-system-follower as `--extra <name> <value> <masked/no-masked> <expanded/no-expanded>`
-Extra external parameters which have been passed in git-system-follower as `--extra-external <name> <value> <masked/no-masked> <expanded/no-expanded>`
+Extra parameters which have been passed in git-system-follower as `--extra <name> <value> <masked/no-masked> [<expanded/no-expanded>]`
+Extra external parameters which have been passed in git-system-follower as `--extra-external <name> <value> <masked/no-masked> [<expanded/no-expanded>]`
 
 This is `dict` where key is parameter name, value is `ExtraParam`
 
@@ -120,17 +120,19 @@ class CICDVariable(TypedDict):
     value: str
     env: str
     masked: bool
+    expanded: bool | None  # optional
 ```
 CI/CD variable information 
 
 #### Fields
 
-| Name     | Type   | Description                                                                                               |
-|----------|--------|-----------------------------------------------------------------------------------------------------------|
-| `name`   | `str`  | CI/CD variable name                                                                                       |
-| `value`  | `str`  | CI/CD variable value                                                                                      |
-| `env`    | `str`  | GitLab environment (see [GitLab Environments documentation](https://docs.gitlab.com/ee/ci/environments/)) |
-| `masked` | `bool` | whether to mask a CI/CD variable in logs and in GitLab                                                    |
+| Name       | Type            | Description                                                                                               |
+|------------|-----------------|-----------------------------------------------------------------------------------------------------------|
+| `name`     | `str`           | CI/CD variable name                                                                                       |
+| `value`    | `str`           | CI/CD variable value                                                                                      |
+| `env`      | `str`           | GitLab environment (see [GitLab Environments documentation](https://docs.gitlab.com/ee/ci/environments/)) |
+| `masked`   | `bool`          | whether to mask a CI/CD variable in logs and in GitLab                                                    |
+| `expanded` | `bool \| None`  | optional; whether variable references are expanded (`raw=false`) or raw (`raw=true`). `None` means use the `--extra` value, then the GitLab-version default |
 
 ### `CICDVariables` class
 

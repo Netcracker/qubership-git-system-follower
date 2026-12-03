@@ -112,18 +112,32 @@ def create_variable(
     is_masked = variable['masked']
     masked_value = '*****' if is_masked else variable['value']
 
+    # An explicit value must update an existing variable even when its value matches,
+    # so that `no-expanded` is honored independently of the GitLab version.
+    explicit_expanded = variable.get('expanded')
     remote_variables: list[RESTObject] = project.variables.list(iterator=True)
     for remote_var in remote_variables:
         remote_masked_value = '*****' if remote_var.masked else remote_var.value
         if variable['name'] != remote_var.key:
             continue
 
-        if variable['value'] == remote_var.value:
+        expanded_matches = explicit_expanded is None or (not remote_var.raw) == explicit_expanded
+        if variable['value'] == remote_var.value and expanded_matches:
             logger.info(f"\t\tVariable with this name ({variable['name']}) and "
                         f"value ({masked_value}) already exist. Skip creation")
             return _serialize_var(remote_var)
+        if variable['value'] == remote_var.value:
+            remote_var.raw = not explicit_expanded
+            remote_var.save()
+            logger.warning(f"\t\tVariable with this name ({variable['name']}) already exist with the same value "
+                           f"but different expanded state. Overwrote CI/CD variable")
+            return _serialize_var(remote_var)
         if is_force:
             remote_var.value = variable['value']
+            # Only send `raw` when it actually changes, so an update that keeps the
+            # current expansion mode does not touch this attribute unnecessarily.
+            if explicit_expanded is not None and remote_var.raw != (not explicit_expanded):
+                remote_var.raw = not explicit_expanded
             remote_var.save()
             logger.warning(f"\t\tVariable with this name ({variable['name']}) already exist with different value "
                            f"(old value: {remote_masked_value}, new value: {masked_value}). "
@@ -133,9 +147,7 @@ def create_variable(
                        f"(old value: {remote_masked_value}, new value: {masked_value}). "
                        f"Force flag disabled. Skip creation/update")
         return _serialize_var(remote_var)
-    expanded = variable.get('expanded')
-    if expanded is None:
-        expanded = get_default_expanded(project)
+    expanded = explicit_expanded if explicit_expanded is not None else get_default_expanded(project)
     payload = {
         'key': variable['name'], 'value': variable['value'], 'environment_scope': variable['env'],
         'masked': variable['masked']

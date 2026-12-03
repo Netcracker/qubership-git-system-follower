@@ -22,6 +22,7 @@ import json
 import shutil
 import re
 import platform
+from time import sleep
 
 import oras.client
 import oras.container
@@ -50,6 +51,7 @@ from git_system_follower.package.package_info import (
     get_gear_info
 )
 from git_system_follower.utils.tmpdir import tempdir
+from git_system_follower.utils.retry import wait_until
 
 
 __all__ = ['download']
@@ -617,6 +619,10 @@ def _get_current_path_using_mapping(package: PackageCLI | PackageCLIImage, packa
     return None
 
 
+REGISTRY_POLL_WAIT = 5   # poll interval when waiting for registry type detection (seconds)
+REGISTRY_MAX_WAIT = 30   # max time to keep retrying registry type detection (seconds)
+
+
 def get_client(
         registry_address: str, *, registry: RegistryInfo
 ) -> Dockerhub | Artifactory | Nexus | AwsEcr | GcpGar | Custom:
@@ -626,7 +632,7 @@ def get_client(
     :param registry: registry information like credentials for auth, insecure mode, etc.
     :returns: Instance of Dockerhub, Artifactory, Nexus, GcpGar, AwsEcr, or Custom client
 
-    :raises UnknownRegistryError: registry could not be identified
+    :raises UnknownRegistryError: registry could not be identified after max retries
     """
     # Custom registry type - explicitly requested by user, skip auto-detection
     if registry.type == RegistryTypes.custom:
@@ -637,31 +643,82 @@ def get_client(
         logger.info(f'Using custom registry: {registry.registry_url}')
         return Custom(hostname=registry_address)
 
+    attempts = 0
+    detected: list[Dockerhub | Artifactory | Nexus | AwsEcr | GcpGar | Custom] = []
+    last_error: UnknownRegistryError | None = None
+
+    def _detect_registry_type() -> bool:
+        nonlocal attempts, last_error
+        attempts += 1
+        try:
+            detected.append(_get_client_attempt(registry_address, registry, attempts))
+            return True
+        except UnknownRegistryError as error:
+            last_error = error
+            return False
+
+    def _log_retry(attempt: int, total: int) -> None:
+        if attempt == 1:
+            logger.info(
+                f'Registry {registry_address} type not detected yet, waiting for it to become available '
+                f'(max {REGISTRY_MAX_WAIT}s, polling every {REGISTRY_POLL_WAIT}s)...'
+            )
+        logger.info(
+            f'Registry {registry_address} type not detected yet (attempt {attempt}, elapsed {total}s)... '
+        )
+
+    found = wait_until(
+        _detect_registry_type,
+        poll_interval=REGISTRY_POLL_WAIT,
+        max_wait=REGISTRY_MAX_WAIT,
+        sleep_fn=sleep,
+        on_retry=_log_retry,
+    )
+    if found:
+        return detected[0]
+
+    raise UnknownRegistryError(
+        f'Could not determine the registry type for {registry_address} after '
+        f'{attempts} attempts. '
+        f'Supported registries: DockerHub, Artifactory, Nexus, AWS ECR, GCP GAR. '
+        f'If your registry is not listed, try: --registry-type=custom --registry=<your-auth-url>'
+    ) from last_error
+
+
+def _get_client_attempt(
+        registry_address: str, registry: RegistryInfo, attempt: int
+) -> Dockerhub | Artifactory | Nexus | AwsEcr | GcpGar | Custom:
+    """ Single attempt to identify registry type.
+
+    :param registry_address: image registry address
+    :param registry: registry information
+    :param attempt: current retry attempt number (1-based)
+    :raises UnknownRegistryError: if registry type cannot be detected
+    """
     scheme = 'http' if registry.is_insecure else 'https'
     if is_dockerhub(scheme, registry_address, registry_type=registry.type, is_insecure=registry.is_insecure):
-        logger.info(f'{registry_address} is of type DockerHub')
+        logger.info(f'{registry_address} is of type DockerHub (attempt {attempt})')
         return Dockerhub(hostname=registry_address)
 
     if is_gcpgar(scheme, registry_address, registry_type=registry.type, is_insecure=registry.is_insecure):
-        logger.info(f'{registry_address} is of type GCP GAR')
+        logger.info(f'{registry_address} is of type GCP GAR (attempt {attempt})')
         return GcpGar(hostname=registry_address)
 
     if is_artifactory(scheme, registry_address, registry_type=registry.type, is_insecure=registry.is_insecure):
-        logger.info(f'{registry_address} is of type Artifactory')
+        logger.info(f'{registry_address} is of type Artifactory (attempt {attempt})')
         return Artifactory(hostname=registry_address)
 
     if is_nexus(scheme, registry_address, registry_type=registry.type, is_insecure=registry.is_insecure):
-        logger.info(f'{registry_address} is of type Nexus')
+        logger.info(f'{registry_address} is of type Nexus (attempt {attempt})')
         return Nexus(hostname=registry_address)
 
     if is_awsecr(scheme, registry_address, registry_type=registry.type, is_insecure=registry.is_insecure):
-        logger.info(f'{registry_address} is of type AWS ECR')
+        logger.info(f'{registry_address} is of type AWS ECR (attempt {attempt})')
         return AwsEcr(hostname=registry_address)
 
     raise UnknownRegistryError(
-        f'Could not determine the registry type for {registry_address}. '
+        f'Could not determine the registry type for {registry_address} (attempt {attempt}). '
         f'Supported registries: DockerHub, Artifactory, Nexus, AWS ECR, GCP GAR. '
-        f'If your registry is not listed, try: --registry-type=custom --registry=<your-auth-url>'
     )
 
 

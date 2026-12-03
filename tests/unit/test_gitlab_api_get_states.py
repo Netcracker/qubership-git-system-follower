@@ -95,7 +95,9 @@ def test_get_states_raises_when_branch_never_appears(mock_sleep, mock_webhooks, 
         get_states(project, (BRANCH,))
 
     project.branches.list.assert_not_called()
-    # Budget exhausted: one poll per BRANCH_POLL_WAIT seconds up to BRANCH_MAX_WAIT.
+    # Budget exhausted: one poll per BRANCH_POLL_WAIT seconds, plus the final
+    # check at the BRANCH_MAX_WAIT boundary (30s / 5s -> 7 checks, 6 sleeps).
+    assert project.branches.get.call_count == BRANCH_MAX_WAIT // BRANCH_POLL_WAIT + 1
     assert mock_sleep.call_count == BRANCH_MAX_WAIT // BRANCH_POLL_WAIT
 
 

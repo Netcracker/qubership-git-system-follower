@@ -2,6 +2,12 @@
 
 This guide explains how rollbacks are managed within the system. A rollback involves reverting a component to an older version than the one currently installed.
 
+!!! tip
+    For the exact interaction of `--force`, `--skip-force-rollback`, and `--autoheal`
+    across install, update, rollback, migration, and template/static file conflicts,
+    see [Install Flags and File Conflict Behavior](flags.md). The rollback script
+    (`init` or `update`) is now chosen automatically based on the gear type.
+
 ## Overview of Rollback Mechanics
 
 Rollbacks are handled by identifying the requested version and comparing it against the version currently recorded in `.state.yaml`.
@@ -59,12 +65,29 @@ See [Static files](../how_to/gear_development_cases.md#static-files) for static 
 
 The system determines how to perform a rollback based on the availability of metadata about the currently installed gear.
 
-### Standard Rollback
-When no special flags are provided (or `is_skip_force_rollback` is false), GSF performs a forced installation of the target version.
+### Standard Rollback (default)
 
-- **Mechanism**: Forced reinstallation (`init(..., is_force=True)`). 
-- **Process**: The system skips the detailed comparison of differences between versions and directly installs the requested version. This approach is faster but does not guarantee a "safe" transition as it does not explicitly purge assets from higher versions before installing lower ones.
-- **Example**: From Complex to Simple rollback here it would directly run init.py for Simple gear 1.0.0
+When no special flags are provided, GSF auto-detects the rollback script based on the
+target gear:
+
+- **Complex gear** that ships a versioned `scripts/<version>/` directory → runs the
+  target version's `update.py` once, forced (`is_force=True`), with the installed
+  version's scripts directory passed as `current_version_dir`. GSF does **not** run the
+  old version's `delete.py` and does **not** replay intermediate versions. Only the
+  target version's `update.py` runs once. The gear author is responsible for making that
+  script work against a newer installed version.
+- **Simple gear** → forced reinstallation (`init(..., is_force=True)`).
+
+- **Gear type migration** (simple ↔ complex) during rollback always uses `init`, since
+  `update.py` needs a previous versioned scripts directory as a baseline which does not
+  exist across a type change.
+
+- **Process**: The system skips the detailed comparison of differences between versions
+  and directly installs the requested version. This approach is faster but does not
+  guarantee a "safe" transition as it does not explicitly purge assets from higher
+  versions before installing lower ones.
+- **Example**: From Complex to Simple rollback here it would directly run init.py for
+  Simple gear 1.0.0.
 
 ### Safe Rollback (via `--skip-force-rollback`)
 In cases where specific conditions require it, the `--skip-force-rollback` flag can be used to ensure a safe transition when standard force-install shortcuts aren't sufficient.
@@ -72,7 +95,6 @@ In cases where specific conditions require it, the `--skip-force-rollback` flag 
 - **Mechanism**: Explicit transition via deletion and initialization.
 - **Process**: When `--skip-force-rollback` is enabled, GSF performs a "safe" rollback by first executing a full deletion of the current assets before initiating the target version. This ensures that all differences are accounted for by explicitly clearing the environment before re-applying the desired configuration.
 - **Example**: From Complex to Simple rollback here it would run delete.py of 1.0.2 of Complex gear and then run init.py for Simple gear 1.0.0
----
 
 ## Troubleshooting Rollback Issues
 
@@ -89,9 +111,10 @@ If a rollback cannot be performed automatically (e.g., "Rollback validation skip
 | Feature | Standard Rollback (Default) | Safe Rollback (`--skip-force-rollback`) |
 | :--- | :--- | :--- |
 | **Requirement** | No special flags provided | `--skip-force-rollback` flag is used |
-| **Mechanism** | Force Install (`init(is_force=True)`) | Delete then Init |
+| **Mechanism** | Auto-detect: complex gear with versioned `scripts/<version>/` runs target `update.py` once (forced); simple gear → forced `init` reinstall | Delete installed version, then `init` target |
 | **Safety** | Lower; does not purge old assets | Higher; ensures a clean state via full delete |
-| **Use Case** | Standard operation to revert a change | Required when a "safe" transition is needed or source tracking is missing or not an image |
+| **Use Case** | Standard operation to revert a change; complex gears reuse their `update.py` for downgrade | Required when a "safe" transition is needed or source tracking is missing/not an image |
+| **Gear type migration** | Always uses `init` (simple ↔ complex) | Always uses `init` |
 
 ---
 

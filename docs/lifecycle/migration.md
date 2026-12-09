@@ -66,7 +66,7 @@ See [Static files](../how_to/gear_development_cases.md#static-files) for static 
 Depending on the migration path, follow the logic outlined below:
 
 ### Simple to Complex Migration
-This transition is straightforward as the target (Complex) supports multi-version structures and `update.py` scripts. These scripts handle complex update scenarios—including clearing existing files and installing new content—ensuring a clean transition from a non-versioned (Simple) state to a versioned (Complex) environment.
+This transition moves from a non-versioned (Simple) gear to a versioned (Complex) gear. Since the source gear is non-versioned, there is no previous versioned scripts directory for `update.py` to use as a baseline, so the migration runs `init` on the target Complex gear instead of `update.py`. Use `--force` to allow the structure type change from Simple to Complex.
 
 - **Simple Gear 1.0.0**:
 ```text
@@ -86,7 +86,7 @@ scripts/
 ```
 
 - **Complex Gear (v1.0.0, v1.0.2)**:
-The structure below applies to all versioned folders in a complex setup (e.g., 1.0.0 and 1.0.2). The presence of `update.py` ensures that transition steps can be executed across different version points:
+The structure below applies to all versioned folders in a complex setup (e.g., 1.0.0 and 1.0.2).
 ```text
 scripts/
 ├─ 1.0.0/
@@ -116,8 +116,8 @@ scripts/
 ```
 
 **Migration Flow:**
-[Source: v1.0.0] -> [Step: Identify Target v1.0.2] -> [Action: Run `update.py` for 1.0.0, 1.0.1 & 1.0.2] -> [Target: Complex]
-- **Action**: Execute the `update.py` script at each step to bridge version gaps and ensure a comprehensive transition from a non-versioned (Simple) state to a versioned (Complex) environment.
+[Source: Simple v1.0.0] -> [Step: Identify Target Complex v1.0.2] -> [Action: Run `init` on Target Complex v1.0.2] -> [Target: Complex]
+- **Action**: Execute `init.py` on the target Complex gear. Since the source is non-versioned (Simple), `update.py` cannot be used — it needs a previous versioned scripts directory as a baseline which does not exist across a type change.
 
 ### Complex to Simple Migration
 This migration transitions from a multi-versioned structure to a non-versioned one. Since the target is a "Simple" gear, it does not require intermediate update steps between internal versions. Note: while `init.py` flattens the structure, users should verify that no remnants remain from previous versions.

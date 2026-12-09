@@ -249,6 +249,8 @@ def install_command(
         'gears': ', '.join(map(str, gears)),
         'extras': ', '.join(map(str, extras)),
         'force': is_force,
+        'autoheal': is_autoheal,
+        'skip-force-rollback': is_skip_force_rollback,
         'debug': is_debug,
     }
     registry_params = {

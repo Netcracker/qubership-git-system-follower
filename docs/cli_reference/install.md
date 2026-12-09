@@ -41,10 +41,14 @@ gsf install --help
 | `--skip-force-rollback` | Skip or allow validation if rollback is supported by installed gear                               |     -     |                                        `False`                                         |            -            |                                                                  |
 | `--skip-project-description` | Warn instead of exit on project description mismatch                                                     |     -     |                                        `False`                                         |            -            |                                                                  |
 | `--skip-project-icon` | Warn instead of exit on project icon mismatch                                                             |     -     |                                        `False`                                         |            -            |                                                                  |
-|
 | `--autoheal` | Autoheal: overwrites user changes with gear files                                                            |     -     |                                        `False`                                         |            -            |                                                                  |
 | `--force`             | Forced installation: change of files, CI/CD variables as specified in gear                          |     -     |                                        `False`                                         |            -            |                                                                  |
 | `--debug`             | Show debug level messages                                                                           |     -     |                                        `False`                                         |            -            |                                                                  |
+
+!!! tip "Flag interactions"
+    For how `--force`, `--skip-force-rollback`, and `--autoheal` affect
+    upgrade, rollback, migration, and template/static file conflicts, see
+    [Install Flags and File Conflict Behavior](../lifecycle/flags.md).
 
 !!! note "Project metadata"
     The `--skip-project-description` and `--skip-project-icon` flags relax the
@@ -106,6 +110,34 @@ Installing the gear with autoheal:
 gsf install -r https://git.company.com/test.git \
             -b main -t <GITLAB_TOKEN> \
             --autoheal \
+            packages/my-gear@1.0.0
+```
+
+Rolling back to an older version (complex gears auto-detect `update.py`, simple gears
+use `init`):
+
+```plaintext
+gsf install -r https://git.company.com/test.git \
+            -b main -t <GITLAB_TOKEN> \
+            packages/my-gear@1.0.0
+```
+
+Rolling back safely by deleting the installed version first, then re-installing the
+target with `init`:
+
+```plaintext
+gsf install -r https://git.company.com/test.git \
+            -b main -t <GITLAB_TOKEN> \
+            --skip-force-rollback \
+            packages/my-gear@1.0.0
+```
+
+Rolling back safely with autoheal for conflicting template files:
+
+```plaintext
+gsf install -r https://git.company.com/test.git \
+            -b main -t <GITLAB_TOKEN> \
+            --skip-force-rollback --autoheal \
             packages/my-gear@1.0.0
 ```
 

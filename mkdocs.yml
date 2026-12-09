@@ -108,6 +108,7 @@ nav:
       - Migration: lifecycle/migration.md
       - Update: lifecycle/update.md
       - Rollback: lifecycle/rollback.md
+      - Flags & File Conflicts: lifecycle/flags.md
     - Plugins Guide:
       - concepts/plugins/index.md
       - CLI Arguments Extension Point: concepts/plugins/cli_arguments.md

@@ -93,7 +93,7 @@ def install(
             states[branch] = managing_branch(
                 project, branch, repo, token, packages, states[branch], sources=sources, extras=extras,
                 commit_message=commit_message, username=username, user_email=user_email,
-                is_skip_force_rollback=is_skip_force_rollback, is_autoheal=is_autoheal, is_force=is_force
+                is_skip_force_rollback=is_skip_force_rollback, is_autoheal=is_autoheal, is_force=is_force,
             )
         except Exception as e:
             logger.debug('Installation failed', exc_info=True)

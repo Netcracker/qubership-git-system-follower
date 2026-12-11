@@ -37,6 +37,7 @@ def test_variable_creation_and_deletion(key, value, env, is_masked):
     mock_created.value = value
     mock_created.environment_scope = env
     mock_created.masked = is_masked
+    mock_created.raw = False
     project_create.variables.create.return_value = mock_created
 
     variable = cicd_variables.CICDVariable(
@@ -46,11 +47,12 @@ def test_variable_creation_and_deletion(key, value, env, is_masked):
         masked=is_masked,
         expanded=False
     )
-    cicd_variables.create_variable(
+    created = cicd_variables.create_variable(
         project=project_create,
         variable=variable,
         is_force=False
     )
+    assert created['expanded'] is True
     project_create.variables.list.assert_called_once_with(iterator=True)
     project_create.variables.create.assert_called_once()
 

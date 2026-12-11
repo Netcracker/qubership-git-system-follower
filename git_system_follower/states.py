@@ -177,10 +177,26 @@ class StateFile:
         variables = filter_cicd_variables_by_state(package, current_cicd_variables)
         managed_by_gsf_variables = self.__get_managed_by_gsf(variables, package)
         computed_hash = self.__get_hash(managed_by_gsf_variables)
-        if computed_hash != package['cicd_variables']['hash']:
-            error = f"CI/CD variables hash specified in state file in {package['name']}@{package['version']} package " \
-                    f"({package['cicd_variables']['hash']}) and generated hash ({computed_hash}) do not match"
-            raise HashesMismatch(error, state_file_hash=package['cicd_variables']['hash'], generated_hash=computed_hash)
+        stored_hash = package['cicd_variables']['hash']
+        if computed_hash == stored_hash:
+            return
+
+        # Backward compatibility for expanded
+        legacy_hash = self.__get_hash([
+            {key: value for key, value in variable.items() if key != 'expanded'}
+            for variable in managed_by_gsf_variables
+        ])
+        if legacy_hash == stored_hash:
+            logger.info(
+                f"CI/CD variables state for {package['name']}@{package['version']} was written "
+                f"before expanded field was introduced; accepting legacy hash"
+            )
+            package['cicd_variables']['hash'] = computed_hash
+            return
+
+        error = f"CI/CD variables hash specified in state file in {package['name']}@{package['version']} package " \
+                f"({stored_hash}) and generated hash ({computed_hash}) do not match"
+        raise HashesMismatch(error, state_file_hash=stored_hash, generated_hash=computed_hash)
 
     def __check_webhook_hash(
             self, package: PackageState, current_webhooks: dict[str, Webhook] | None

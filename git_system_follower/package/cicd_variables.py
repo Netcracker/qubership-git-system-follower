@@ -38,7 +38,7 @@ class CICDVariable(_CICDVariableOptional):
         - value : str | variable value
         - env : str | Gitlab environment in which to create variable
         - masked : bool | whether to mask variables in log messages (in Gitlab, in git-system-follower log messages)
-        - expanded : bool | None | whether variable references are expanded (raw=false) or treated as raw (raw=true).
+        - expanded : bool | None | whether variable references are expanded (raw=false) or treated as raw (raw=true)
             If omitted/None, default is chosen by GitLab version: expanded before 18.6, raw since 18.6
     """
     name: str
@@ -61,6 +61,12 @@ def get_default_expanded(project: Project) -> bool | None:
     return (major, minor) < (18, 6)
 
 
+def _is_expanded(remote_var: RESTObject) -> bool:
+    """ Whether GitLab expands variable references (`raw` is false) """
+    raw = getattr(remote_var, 'raw', None)
+    return True if raw is None else not raw
+
+
 def get_cicd_variables(project: Project) -> dict[str, CICDVariable]:
     """ Get CI/CD variables from remote repository
 
@@ -73,7 +79,7 @@ def get_cicd_variables(project: Project) -> dict[str, CICDVariable]:
     for variable in gitlab_variables:
         variables[variable.key] = CICDVariable(
             name=variable.key, value=variable.value, env=variable.environment_scope,
-            masked=variable.masked, expanded=not variable.raw
+            masked=variable.masked, expanded=_is_expanded(variable)
         )
     return variables
 
@@ -215,5 +221,5 @@ def _serialize_var(remote_var: RESTObject)-> CICDVariable:
         value = remote_var.value,
         env = remote_var.environment_scope,
         masked = remote_var.masked,
-        expanded = not remote_var.raw
+        expanded = _is_expanded(remote_var)
     )

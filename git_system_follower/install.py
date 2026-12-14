@@ -17,8 +17,11 @@ import sys
 from copy import deepcopy
 from pathlib import Path
 from pprint import pformat
+from typing import Optional
 
 from gitlab.v4.objects import Project
+
+from git_system_follower.reporting.collector import ReportCollector
 from outlify.list import TitledList
 
 from git_system_follower.logger import logger
@@ -58,12 +61,70 @@ from git_system_follower.typings.script import ScriptResponse
 __all__ = ['install']
 
 
+def _cicd_variables_from_state(state: StateFile) -> Optional[dict]:
+    """Aggregate CI/CD variables info from all packages in state."""
+    all_names = []
+    all_managed_by_gsf = []
+    all_managed_externally = []
+    for pkg_state in state.get_packages():
+        cv = pkg_state.get('cicd_variables', {})
+        if cv:
+            all_names.extend(cv.get('names', []))
+            all_managed_by_gsf.extend(cv.get('managed_by_gsf', []))
+            all_managed_externally.extend(cv.get('managed_externally', []))
+    if not all_names:
+        return None
+    return {
+        'names': all_names,
+        'managed_by_gsf': all_managed_by_gsf,
+        'managed_externally': all_managed_externally,
+    }
+
+
+def _cicd_variables_for_package(state: StateFile, package: PackageLocalData) -> Optional[dict]:
+    """Get CI/CD variables info for a specific package from state."""
+    for pkg_state in state.get_packages():
+        if pkg_state.get('name') == package.get('name') and pkg_state.get('version') == package.get('version'):
+            cv = pkg_state.get('cicd_variables', {})
+            if cv:
+                return {
+                    'names': cv.get('names', []),
+                    'hash': cv.get('hash', ''),
+                    'managed_by_gsf': cv.get('managed_by_gsf', []),
+                    'managed_externally': cv.get('managed_externally', []),
+                }
+    return None
+
+
+def _template_variables_from_state(state: StateFile) -> Optional[dict]:
+    """Aggregate template variables info from all packages in state."""
+    all_vars = {}
+    for pkg_state in state.get_packages():
+        tv = pkg_state.get('template_variables', {})
+        if tv:
+            all_vars.update(tv)
+    if not all_vars:
+        return None
+    return all_vars
+
+
+def _template_variables_for_package(state: StateFile, package: PackageLocalData) -> Optional[dict]:
+    """Get template variables info for a specific package from state."""
+    for pkg_state in state.get_packages():
+        if pkg_state.get('name') == package.get('name') and pkg_state.get('version') == package.get('version'):
+            tv = pkg_state.get('template_variables', {})
+            if tv:
+                return tv
+    return None
+
+
 def install(
         packages: tuple[PackageCLIImage | PackageCLITarGz | PackageCLISource, ...],
         sources: tuple[str, ...], repo_url: str, branches: tuple[str, ...], token: str, *,
         extras: tuple[ExtraParam, ...], commit_message: str, username: str, user_email: str,
         registry: RegistryInfo, is_skip_force_rollback: bool, is_skip_project_description: bool,
-        is_skip_project_icon: bool, is_autoheal: bool, is_force: bool
+        is_skip_project_icon: bool, is_autoheal: bool, is_force: bool,
+        report_collector: Optional[ReportCollector] = None,
 ) -> None:
     gitlab_instance = get_gitlab(repo_url, token)
     project = get_project(gitlab_instance, repo_url)
@@ -94,9 +155,22 @@ def install(
                 project, branch, repo, token, packages, states[branch], sources=sources, extras=extras,
                 commit_message=commit_message, username=username, user_email=user_email,
                 is_skip_force_rollback=is_skip_force_rollback, is_autoheal=is_autoheal, is_force=is_force,
+                report_collector=report_collector, repo_url=repo_url,
+                packages_install=packages.install,
             )
         except Exception as e:
             logger.debug('Installation failed', exc_info=True)
+            if report_collector is not None:
+                # managing_branch deep-copies state at the start, so states[branch]
+                # still has the original change status. If packages were being
+                # installed, managing_branch changed the state via add_package
+                # before raising.
+                state_was_changed = bool(packages.install)
+                report_collector.add_branch(
+                    repo_url, branch, "install", "FAILED",
+                    change_status="changed" if state_was_changed else states[branch].status().name,
+                    error=str(e),
+                )
             revert_cicd_changes(repo.gitlab, existing_cicd, states[branch])
             logger.error(f'Installation in {branch} branch failed: {e}')
             sys.exit(1)
@@ -206,7 +280,9 @@ def managing_branch(
         project: Project, branch: str, repo: RepositoryInfo, token: str, packages: PackagesTo,
         state: StateFile, sources: tuple[str, ...], *, extras: tuple[ExtraParam, ...],
         commit_message: str, username: str, user_email: str, is_skip_force_rollback: bool,
-        is_autoheal: bool, is_force: bool
+        is_autoheal: bool, is_force: bool,
+        report_collector: Optional[ReportCollector] = None, repo_url: str = "",
+        packages_install: tuple[PackageLocalData, ...] = (),
 ) -> StateFile:
     # @retry re-invokes this function with the same `state` object on NeedRetry. state is
     # mutated in place while installing packages, so without a fresh copy each attempt, a
@@ -222,12 +298,28 @@ def managing_branch(
     )
     if state.status() == ChangeStatus.no_change:
         logger.info(f'No changes in {repo.git.active_branch.name} branch. Skip create/merge merge request')
+        if report_collector is not None:
+            report_collector.add_branch(
+                repo_url, branch, "install", "NO_CHANGE",
+                change_status="no_change",
+                cicd_variables=_cicd_variables_from_state(state),
+                template_variables=_template_variables_from_state(state),
+            )
+            for package in packages_install:
+                report_collector.add_package(
+                    repo_url, branch, package['name'], package['version'],
+                    "install", "NO_CHANGE",
+                    apiVersion=package.get('apiVersion'),
+                    cicd_variables=_cicd_variables_for_package(state, package),
+                    template_variables=_template_variables_for_package(state, package),
+                )
         return state
     logger.info(':: Creating merge request')
     source_branch = repo.git.active_branch.name
     # Close open MRs left over from a previously failed/retried run to avoid duplicates.
     close_stale_mrs(repo.gitlab, source_branch, branch)
     mr = None
+    pipeline_info: dict = {}
     try:
         mr = create_mr(
             repo.gitlab, source_branch, branch, title=commit_message,
@@ -236,7 +328,8 @@ def managing_branch(
         logger.info(':: Merging merge request')
         if any(p.get('subtype') == 'component' for p in packages.install):
             component_version = next(p['version'] for p in packages.install if p.get('subtype') == 'component')
-            merge_mr_and_wait(project, mr, tag_name=component_version)
+            merge_mr_and_wait(project, mr, tag_name=component_version,
+                pipeline_info=pipeline_info)
             release_name, release_version = next(
                 ((p.get('name') or p['version']), p['version'])
                 for p in packages.install
@@ -249,10 +342,38 @@ def managing_branch(
                 logger.error(f"Failed to get release URL for {release_name}@{release_version}: {e}")
         else:
             # Block on the MR's own validation pipeline (if any) before merging.
-            wait_for_validation_pipeline(project, mr)
+            wait_for_validation_pipeline(project, mr, pipeline_info=pipeline_info)
             merge_mr(project, mr)
+        if report_collector is not None:
+            report_collector.add_branch(
+                repo_url, branch, "install", "SUCCESS",
+                change_status="changed",
+                merge_request_url=mr.web_url if mr is not None else None,
+                merge_status="merged" if mr is not None else None,
+                pipeline_url=pipeline_info.get('url'),
+                pipeline_status=pipeline_info.get('status'),
+                cicd_variables=_cicd_variables_from_state(state),
+                template_variables=_template_variables_from_state(state),
+            )
+            for package in packages_install:
+                report_collector.add_package(
+                    repo_url, branch, package['name'], package['version'],
+                    "install", "SUCCESS",
+                    apiVersion=package.get('apiVersion'),
+                    cicd_variables=_cicd_variables_for_package(state, package),
+                    template_variables=_template_variables_for_package(state, package),
+                )
         return state
     except Exception:
+        if report_collector is not None:
+            report_collector.add_branch(
+                    repo_url, branch, "install", "FAILED",
+                    change_status=state.status().name,
+                    pipeline_url=pipeline_info.get('url'),
+                    pipeline_status=pipeline_info.get('status'),
+                    cicd_variables=_cicd_variables_from_state(state),
+                    template_variables=_template_variables_from_state(state),
+                )
         # CI/CD variables are reverted by the caller once retries are exhausted, not here.
         close_mr_and_delete_branch(repo.gitlab, mr, source_branch)
         raise

@@ -57,6 +57,37 @@ RUNNING_STATUSES = ('created', 'waiting_for_resource', 'preparing', 'pending', '
 MERGE_NOT_BLOCKED = ('can_be_merged', 'mergeable', 'preparing', 'approved')
 
 
+GITLAB_TOKEN_ERROR = (
+    'GitLab authentication failed (HTTP 401). Please check the GitLab token '
+    '(--token / GSF_GIT_TOKEN): it must be valid and have access to the repository'
+)
+GITLAB_BRANCH_NOT_FOUND_ERROR = (
+    'Branch {branch} not found. '
+    'Please ensure the branch exists in the remote repository and try again.'
+)
+
+
+def _is_gitlab_unauthorized(error: Exception) -> bool:
+    """Return True for GitLab 401/unauthorized API errors."""
+    response = getattr(error, 'response', None)
+    if getattr(response, 'status_code', None) == 401:
+        return True
+    message = str(error).lower()
+    return '401' in message and ('unauthorized' in message or 'authentication' in message)
+
+
+def _fail_gitlab_token() -> None:
+    """Report invalid GitLab token and terminate with a CLI failure code."""
+    logger.error(GITLAB_TOKEN_ERROR)
+    sys.exit(1)
+
+
+def _fail_branch_not_found(message: str) -> None:
+    """Report a missing remote branch with a custom message and terminate cleanly."""
+    logger.error(message)
+    sys.exit(1)
+
+
 def get_gitlab(url: str, token: str) -> Gitlab:
     """ Get gitlab instance for working with GitLab REST API
     :param url: any gitlab url
@@ -64,7 +95,14 @@ def get_gitlab(url: str, token: str) -> Gitlab:
     """
     url = _shorten_url(url)
     instance = Gitlab(url, private_token=token)
-    instance.auth()
+    try:
+        instance.auth()
+    except gitlab.exceptions.GitlabAuthenticationError:
+        _fail_gitlab_token()
+    except gitlab.exceptions.GitlabError as error:
+        if _is_gitlab_unauthorized(error):
+            _fail_gitlab_token()
+        raise
     return instance
 
 
@@ -77,10 +115,12 @@ def get_project(instance: Gitlab, url: str) -> Project:
     project_with_namespace = urlparse(url).path[1:].replace('.git', '')
     try:
         project = instance.projects.get(project_with_namespace)
-    except gitlab.exceptions.GitlabGetError:
+    except gitlab.exceptions.GitlabGetError as error:
+        if _is_gitlab_unauthorized(error):
+            _fail_gitlab_token()
         raise RemoteRepositoryError(f'Project/repository {url} not found')
     except gitlab.exceptions.GitlabAuthenticationError:
-        raise RemoteRepositoryError(f'Failed to auth in {url} repository')
+        _fail_gitlab_token()
     return project
 
 
@@ -130,8 +170,7 @@ def _wait_for_branch(project: Project, branch: str) -> None:
     )
     if not found:
         raise RemoteRepositoryError(
-            f'Branch {branch} not found. '
-            f'Please ensure the branch exists in the remote repository and try again.'
+            GITLAB_BRANCH_NOT_FOUND_ERROR.format(branch=branch)
         )
 
 
@@ -189,8 +228,7 @@ def get_states_or_exit(project: Project, branches: tuple[str, ...],
             is_skip_project_description=is_skip_project_description,
             is_skip_project_icon=is_skip_project_icon)
     except RemoteRepositoryError as error:
-        logger.error(str(error))
-        sys.exit(1)
+        _fail_branch_not_found(str(error))
 
 
 def create_mr(
@@ -348,7 +386,8 @@ def merge_mr(project: Project, mr: ProjectMergeRequest) -> dict:
     response = _merge_mr(project, mr)
     return response
 
-def merge_mr_and_wait(project: Project, mr: ProjectMergeRequest, *, tag_name: str | None = None) -> dict:
+def merge_mr_and_wait(project: Project, mr: ProjectMergeRequest, *, tag_name: str | None = None,
+        pipeline_info: Optional[dict] = None) -> dict:
     """Merge MR, optionally create a tag, and wait for the triggered pipeline on the target branch"""
     old_pipelines = project.pipelines.list(
         ref=mr.target_branch,
@@ -387,6 +426,9 @@ def merge_mr_and_wait(project: Project, mr: ProjectMergeRequest, *, tag_name: st
         for p in current_pipelines:
             if p.id != old_id:
                 pipeline = project.pipelines.get(p.id)
+                if pipeline_info is not None:
+                    pipeline_info['url'] = pipeline.web_url
+                    pipeline_info['status'] = pipeline.status
                 logger.info(f'Found new pipeline {pipeline.id} on {wait_ref_type} {wait_ref}')
                 break
 
@@ -397,6 +439,9 @@ def merge_mr_and_wait(project: Project, mr: ProjectMergeRequest, *, tag_name: st
         if total > PIPELINE_MAX_WAIT:
             raise RemoteRepositoryError(f'Pipeline {pipeline.id} did not finish within {PIPELINE_MAX_WAIT} sec')
         pipeline = project.pipelines.get(pipeline.id)
+        if pipeline_info is not None:
+            pipeline_info['url'] = pipeline.web_url
+            pipeline_info['status'] = pipeline.status
 
     if pipeline.status != 'success':
         logger.error(f'Pipeline {pipeline.id} finished with status: {pipeline.status}')
@@ -465,7 +510,8 @@ def wait_for_pipeline(project: Project, ref: str, ref_type: str = 'branch',
     logger.success(f'Pipeline {pipeline.id} for {ref} finished successfully')
 
 
-def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest) -> None:
+def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest,
+        pipeline_info: Optional[dict] = None) -> Optional[dict]:
     """ Wait for the MR's own (merge_request_event) validation pipeline to finish.
 
     GitLab's "pipelines must succeed" setting gates a merge on the MR pipeline, but
@@ -496,7 +542,7 @@ def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest) -> N
         if total > PIPELINE_VALIDATION_APPEAR_WAIT:
             logger.info(f'No validation pipeline appeared for merge request {mr.source_branch} -> {mr.target_branch} '
                         f'within {_format_elapsed(monotonic() - start)}; proceeding to merge')
-            return
+            return pipeline_info
 
         # The merge request's own pipelines endpoint only lists pipelines created for this
         # merge request (source == 'merge_request_event'), so no ref/source filtering needed
@@ -512,6 +558,9 @@ def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest) -> N
             pipeline = project.pipelines.get(pipelines[0].id)
             logger.info(f'Found validation pipeline {pipeline.id} for merge request {mr.source_branch} -> '
                         f'{mr.target_branch} after {elapsed}')
+            if pipeline_info is not None:
+                pipeline_info['url'] = pipeline.web_url
+                pipeline_info['status'] = pipeline.status
         else:
             # No pipeline yet — check whether GitLab already considers the merge request
             # mergeable.  If so, no CI pipeline is gating this merge and there is
@@ -520,7 +569,7 @@ def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest) -> N
                 logger.info(f'Merge request {mr.source_branch} -> {mr.target_branch} is already '
                             f'{mr.merge_status} with no validation pipeline; '
                             f'proceeding to merge after {elapsed}')
-                return
+                return pipeline_info
             if mr.merge_status == 'checking':
                 # Re-fetch to get the latest status from GitLab.
                 mr = project.mergerequests.get(mr.iid)
@@ -528,7 +577,7 @@ def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest) -> N
                     logger.info(f'Merge request {mr.source_branch} -> {mr.target_branch} became '
                                 f'{mr.merge_status} with no validation pipeline; '
                                 f'proceeding to merge after {elapsed}')
-                    return
+                    return pipeline_info
             logger.info(f'Still no validation pipeline for merge request {mr.source_branch} -> {mr.target_branch} '
                         f'(merge_status={mr.merge_status}); elapsed {elapsed}')
 
@@ -541,12 +590,16 @@ def wait_for_validation_pipeline(project: Project, mr: ProjectMergeRequest) -> N
             raise NeedRetry(f'Validation pipeline {pipeline.id} did not finish within '
                             f'{PIPELINE_VALIDATION_MAX_WAIT} sec')
         pipeline = project.pipelines.get(pipeline.id)
+        if pipeline_info is not None:
+            pipeline_info['url'] = pipeline.web_url
+            pipeline_info['status'] = pipeline.status
 
     if pipeline.status != 'success':
         raise NeedRetry(f'Validation pipeline {pipeline.id} finished with status: {pipeline.status} '
                         f'after {_format_elapsed(monotonic() - start)}')
     logger.success(f'Validation pipeline {pipeline.id} finished successfully '
                   f'in {_format_elapsed(monotonic() - start)}')
+    return pipeline_info
 
 
 def _format_elapsed(seconds: float) -> str:

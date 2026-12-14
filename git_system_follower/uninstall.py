@@ -17,10 +17,14 @@ import sys
 from pathlib import Path
 from gitlab.v4.objects import Project
 from outlify.list import TitledList
+from typing import Optional
+
 from git_system_follower.logger import logger
 from git_system_follower.errors import UninstallationError, CLIParamsError
+from git_system_follower.reporting.collector import ReportCollector
 from git_system_follower.typings.cli import (
-    PackageCLI, ExtraParam, PackageCLIImage, PackageCLITarGz, PackageCLISource
+    PackageCLI, ExtraParam, PackageCLIImage, PackageCLITarGz, PackageCLISource,
+    PackageCLITypes,
 )
 from git_system_follower.typings.registry import RegistryInfo
 from git_system_follower.typings.package import PackageLocalData
@@ -36,7 +40,7 @@ from git_system_follower.utils.retry import retry
 from git_system_follower.utils.cicd_utils import capture_existing_cicd, revert_cicd_changes
 from git_system_follower.states import (
     ChangeStatus, PackageState, StateFile,
-    get_installed_packages
+    get_installed_packages, get_all_created_webhooks
 )
 from git_system_follower.package.deleter import delete
 from git_system_follower.package.permissions import (
@@ -47,13 +51,71 @@ from git_system_follower.package.permissions import (
 __all__ = ['uninstall']
 
 
+def _cicd_variables_from_state(state: StateFile) -> Optional[dict]:
+    """Aggregate CI/CD variables info from all packages in state."""
+    all_names = []
+    all_managed_by_gsf = []
+    all_managed_externally = []
+    for pkg_state in state.get_packages():
+        cv = pkg_state.get('cicd_variables', {})
+        if cv:
+            all_names.extend(cv.get('names', []))
+            all_managed_by_gsf.extend(cv.get('managed_by_gsf', []))
+            all_managed_externally.extend(cv.get('managed_externally', []))
+    if not all_names:
+        return None
+    return {
+        'names': all_names,
+        'managed_by_gsf': all_managed_by_gsf,
+        'managed_externally': all_managed_externally,
+    }
+
+
+def _cicd_variables_for_package(state: StateFile, package: PackageLocalData) -> Optional[dict]:
+    """Get CI/CD variables info for a specific package from state."""
+    for pkg_state in state.get_packages():
+        if pkg_state.get('name') == package.get('name') and pkg_state.get('version') == package.get('version'):
+            cv = pkg_state.get('cicd_variables', {})
+            if cv:
+                return {
+                    'names': cv.get('names', []),
+                    'hash': cv.get('hash', ''),
+                    'managed_by_gsf': cv.get('managed_by_gsf', []),
+                    'managed_externally': cv.get('managed_externally', []),
+                }
+    return None
+
+
+def _template_variables_from_state(state: StateFile) -> Optional[dict]:
+    """Aggregate template variables info from all packages in state."""
+    all_vars = {}
+    for pkg_state in state.get_packages():
+        tv = pkg_state.get('template_variables', {})
+        if tv:
+            all_vars.update(tv)
+    if not all_vars:
+        return None
+    return all_vars
+
+
+def _template_variables_for_package(state: StateFile, package: PackageLocalData) -> Optional[dict]:
+    """Get template variables info for a specific package from state."""
+    for pkg_state in state.get_packages():
+        if pkg_state.get('name') == package.get('name') and pkg_state.get('version') == package.get('version'):
+            tv = pkg_state.get('template_variables', {})
+            if tv:
+                return tv
+    return None
+
+
 def uninstall(
         packages_cli: tuple[PackageCLIImage | PackageCLITarGz | PackageCLISource, ...],
         repo_url: str, branches: tuple[str, ...], token: str, *,
         extras: tuple[ExtraParam, ...], commit_message: str,
         username: str, user_email: str, registry: RegistryInfo,
         is_skip_project_description: bool, is_skip_project_icon: bool, is_force: bool,
-        gear_names: tuple[str, ...] = ()
+        gear_names: tuple[str, ...] = (),
+        report_collector: Optional[ReportCollector] = None,
 ) -> None:
     if packages_cli and gear_names:
         raise CLIParamsError(
@@ -100,10 +162,23 @@ def uninstall(
         try:
             states[branch] = managing_branch(
                 project, branch, repo, token, validated_packages, states[branch], extras=extras,
-                commit_message=commit_message, username=username, user_email=user_email, is_force=is_force
+                commit_message=commit_message, username=username, user_email=user_email, is_force=is_force,
+                report_collector=report_collector, repo_url=repo_url,
+                packages_install=validated_packages,
             )
         except Exception as e:
             logger.debug('Uninstallation failed', exc_info=True)
+            if report_collector is not None:
+                # managing_branch deep-copies state at the start, so states[branch]
+                # still has the original change status. If packages were being
+                # uninstalled, managing_branch changed the state via delete_package
+                # before raising.
+                state_was_changed = bool(validated_packages)
+                report_collector.add_branch(
+                    repo_url, branch, "uninstall", "FAILED",
+                    change_status="changed" if state_was_changed else states[branch].status().name,
+                    error=str(e),
+                )
             revert_cicd_changes(repo.gitlab, existing_cicd, states[branch])
             logger.error(f'Uninstallation in {branch} branch failed: {e}')
             sys.exit(1)
@@ -129,8 +204,6 @@ def _parse_source(source: str, name: str, version: str) -> PackageCLIImage | Pac
     """Parse source string into PackageCLI object. Returns None if source is empty."""
     if not source:
         return None
-    from git_system_follower.typings.cli import PackageCLIImage, PackageCLISource, PackageCLITypes
-    from pathlib import Path
 
     # Docker image format: registry/repo/image:tag or registry/image:tag
     if ':' in source and '/' in source and '\\' not in source:
@@ -304,7 +377,9 @@ def _whether_to_delete_main_packages(
 def managing_branch(
         project: Project, branch: str, repo: RepositoryInfo, token: str, packages: tuple[PackageLocalData, ...],
         state: StateFile, *, extras: tuple[ExtraParam, ...], commit_message: str, username: str, user_email: str,
-        is_force: bool
+        is_force: bool,
+        report_collector: Optional[ReportCollector] = None, repo_url: str = "",
+        packages_install: tuple[PackageLocalData, ...] = (),
 ) -> StateFile:
     checkout_to_new_branch(repo.git, branch)
     logger.info(':: Uninstalling packages')
@@ -314,6 +389,21 @@ def managing_branch(
     )
     if state.status() == ChangeStatus.no_change:
         logger.info(f'No changes in {repo.git.active_branch.name} branch. Skip create/merge merge request')
+        if report_collector is not None:
+            report_collector.add_branch(
+                repo_url, branch, "uninstall", "NO_CHANGE",
+                change_status="no_change",
+                cicd_variables=_cicd_variables_from_state(state),
+                template_variables=_template_variables_from_state(state),
+            )
+            for package in packages_install:
+                report_collector.add_package(
+                    repo_url, branch, package['name'], package['version'],
+                    "uninstall", "NO_CHANGE",
+                    apiVersion=package.get('apiVersion'),
+                    cicd_variables=_cicd_variables_for_package(state, package),
+                    template_variables=_template_variables_for_package(state, package),
+                )
         return state
     logger.info(':: Creating merge request')
     source_branch = repo.git.active_branch.name
@@ -341,8 +431,32 @@ def managing_branch(
                 sys.exit(1)
         else:
             merge_mr(repo.gitlab, mr)
+        if report_collector is not None:
+            report_collector.add_branch(
+                repo_url, branch, "uninstall", "SUCCESS",
+                change_status="changed",
+                merge_request_url=mr.web_url if mr is not None else None,
+                merge_status="merged" if mr is not None else None,
+                cicd_variables=_cicd_variables_from_state(state),
+                template_variables=_template_variables_from_state(state),
+            )
+            for package in packages_install:
+                report_collector.add_package(
+                    repo_url, branch, package['name'], package['version'],
+                    "uninstall", "SUCCESS",
+                    apiVersion=package.get('apiVersion'),
+                    cicd_variables=_cicd_variables_for_package(state, package),
+                    template_variables=_template_variables_for_package(state, package),
+                )
         return state
     except Exception:
+        if report_collector is not None:
+            report_collector.add_branch(
+                repo_url, branch, "uninstall", "FAILED",
+                change_status=state.status().name,
+                cicd_variables=_cicd_variables_from_state(state),
+                template_variables=_template_variables_from_state(state),
+            )
         # CI/CD variables are reverted by the caller once retries are exhausted, not here.
         close_mr_and_delete_branch(repo.gitlab, mr, source_branch)
         raise
@@ -376,7 +490,6 @@ def uninstall_packages(
         logger.info('No packages installed')
         return state
     created_cicd_variables = state.get_all_created_cicd_variables()
-    from git_system_follower.states import get_all_created_webhooks
     created_webhooks = get_all_created_webhooks(state)
     for i, package in enumerate(packages, 1):
         logger.info(f"({i}/{len(packages)}) Uninstalling {package['name']}@{package['version']} package")

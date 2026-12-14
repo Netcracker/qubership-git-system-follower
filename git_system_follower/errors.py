@@ -14,10 +14,24 @@
 
 """ Module with custom errors """
 
+import click
+import sys
 
-class CLIParamsError(Exception):
+from git_system_follower.logger import logger
+
+
+class CLIParamsError(click.ClickException):
+    """Expected CLI/parameter failure. Rendered through GSF's logger for
+    consistent colored error output; exits cleanly."""
+    exit_code = 1
+
     def __init__(self, msg, *args):
-        super().__init__(msg, *args)
+        super().__init__(msg)
+        self.args = (msg,) + args
+
+    def show(self, file=None):
+        logger.error(self.message)
+        sys.exit(self.exit_code)
 
 
 class ParsePackageNameError(CLIParamsError):

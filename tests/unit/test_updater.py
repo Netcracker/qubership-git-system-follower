@@ -160,6 +160,47 @@ def test_get_version_dirs_quarterly_to_quarterly(tmp_path):
 
 
 @pytest.mark.unit
+def test_get_version_dirs_semver_to_semver_downgrade_ordering_regression(tmp_path):
+    """Regression test: versions must sort by semver, not alphabetically.
+
+    Alphabetically, 'v0.10.0' < 'v0.10.1' < 'v0.9.2' (because '1' < '9' at string pos 4).
+    Semantically, 'v0.9.2' < 'v0.10.0' < 'v0.10.1'. GSF must apply updates in semver order.
+    """
+    package_dir = tmp_path / "package"
+    scripts_dir = package_dir / "git-system-follower-package" / "scripts"
+
+    # Versions where alphabetical order differs from semver order.
+    # v0.9.0 is the start (installed) version; v0.9.2, v0.10.0, v0.10.1 are update targets.
+    versions = ["v0.9.0", "v0.10.0", "v0.10.1", "v0.9.2"]
+
+    for v in versions:
+        (scripts_dir / v).mkdir(parents=True, exist_ok=True)
+
+    package = PackageLocalData({
+        "name": "test-gear",
+        "version": "v0.10.1",
+        "path": package_dir,
+        "dependencies": [],
+        "type": "gitlab-ci-pipeline"
+    })
+
+    start_version = "v0.9.0"
+
+    versions_found, current_version = get_version_dirs(package, start_version)
+    version_names = [v.name for v in versions_found]
+
+    # All update versions should be included (all > start and <= target)
+    assert set(version_names) == {"v0.9.2", "v0.10.0", "v0.10.1"}
+
+    # Must be in semver order, NOT alphabetical order.
+    # Alphabetical would wrongly give: v0.10.0, v0.10.1, v0.9.2
+    assert version_names.index("v0.9.2") < version_names.index("v0.10.0")
+    assert version_names.index("v0.10.0") < version_names.index("v0.10.1")
+
+    assert current_version.name == start_version
+
+
+@pytest.mark.unit
 def test_get_version_dirs_missing_start_version(tmp_path, caplog):
     """
     Test update when installed version directory doesn't exist

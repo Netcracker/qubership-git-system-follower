@@ -135,3 +135,50 @@ def test_rollback_same_gear_type_no_force_prompt():
         install_package(package, (old_package,), SimpleNamespace(), state, is_force=False, **_COMMON_KWARGS)
         mock_rollback.assert_called_once()
         assert state["structure_type"] == "complex"
+
+
+@pytest.mark.unit
+def test_rollback_auto_detects_update_for_complex_gear():
+    """Auto-detection selects the target update.py for a complex gear rollback."""
+    state = _make_state(structure_type="complex", version="0.0.2")
+    package = _make_package(version="0.0.1")
+    old_package = _make_old_package(version="0.0.2")
+
+    from git_system_follower.package.rollbacker import _detect_rollback_script
+
+    assert _detect_rollback_script(package, old_package) == "update"
+
+    with patch("git_system_follower.install.rollback") as mock_rollback:
+        mock_rollback.return_value = {
+            "template": "default",
+            "template_variables": {},
+            "cicd_variables": [],
+            "webhooks": [],
+        }
+        install_package(
+            package, (old_package,), SimpleNamespace(), state, is_force=False,
+            **_COMMON_KWARGS
+        )
+
+    mock_rollback.assert_called_once()
+    _, kwargs = mock_rollback.call_args
+    assert "rollback_script" not in kwargs
+
+
+@pytest.mark.unit
+def test_rollback_auto_detect_init_on_gear_type_migration():
+    """During a simple -> complex migration during rollback, use init not update."""
+    package = _make_package(version="0.0.1")  # complex gear
+    old_package = {
+        "apiVersion": "v1",
+        "type": 1,
+        "name": "migrate",
+        "version": "0.0.2",
+        "dependencies": (),
+        "path": GEARS_DIR / "simple",
+    }
+
+    from git_system_follower.package.rollbacker import _detect_rollback_script
+
+    # Target is complex but old is simple: migration -> fall back to init
+    assert _detect_rollback_script(package, old_package) == "init"

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import cmp_to_key
 from pathlib import Path
 from typing import Optional
 import sys
@@ -115,12 +116,18 @@ def get_version_dirs(package: PackageLocalData, start_version: str) -> tuple[tup
         )
         sys.exit(1)
 
-    # Sort versions using VersionComparer
-    versions = sorted(versions, key=lambda v: (
-        not comparer.is_quarterly(v.name),
-        comparer.compare('0.0.0', v.name),
-        v.name
-    ))
+    # Sort versions: quarterly groups first, then semver, each sorted by semantic version.
+    # Using cmp_to_key with VersionComparer.compare ensures proper semver ordering
+    # (e.g., v0.9.2 before v0.10.0) instead of alphabetical string ordering
+    # (which would wrongly place v0.10.0 before v0.9.2).
+    def _sort_versions(a: Path, b: Path) -> int:
+        a_q = comparer.is_quarterly(a.name)
+        b_q = comparer.is_quarterly(b.name)
+        if a_q != b_q:
+            return -1 if a_q else 1
+        return comparer.compare(a.name, b.name)
+
+    versions = sorted(versions, key=cmp_to_key(_sort_versions))
     return tuple(versions), current_version
 
 

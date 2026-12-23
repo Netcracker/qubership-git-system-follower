@@ -14,10 +14,14 @@
 
 from pathlib import Path
 import os
+import sys
 import click
 
 from git_system_follower.logger import logger, set_level
 from git_system_follower.errors import CLIParamsError
+from git_system_follower.reporting.collector import ReportCollector
+from git_system_follower.reporting.render import render_text
+from git_system_follower.reporting.writer import DEFAULT_REPORT_PATH, write_report
 from git_system_follower.plugins.cli.packages.specs import HookSpec
 from git_system_follower.typings.cli import ExtraParam
 from git_system_follower.typings.registry import RegistryTypes, RegistryInfo
@@ -213,6 +217,11 @@ def download_command(
     help='Forced installation: change of files, CI/CD variables as specified in gear'
 )
 @click.option('--debug', 'is_debug', is_flag=True, default=False, help='Show debug level messages')
+@click.option(
+    '--report-path', 'report_path', type=str, default=str(DEFAULT_REPORT_PATH),
+    show_default=True, envvar='GSF_REPORT_PATH',
+    help='Path to write the machine-readable execution report JSON',
+)
 def install_command(
         gears: tuple[HookSpec, ...], repo: str, branches: tuple[str, ...], token: str,
         extras: tuple[ExtraParam], extras_external: tuple[ExtraParam], message: str, username: str, email: str,
@@ -220,6 +229,7 @@ def install_command(
         is_insecure: bool, registry_url: str | None,
         is_skip_force_rollback: bool, is_skip_project_description: bool, is_skip_project_icon: bool,
         is_autoheal: bool, is_force: bool, is_debug: bool,
+        report_path: str,
         *args, **kwargs  # dont delete, these parameters for plugin manager
     ):
     """ Install gears to branches in repository
@@ -237,13 +247,24 @@ def install_command(
     credentials = resolve_credentials(registry_username, registry_password)
     banner(version=__version__, output_func=logger.info)
 
+    collector = ReportCollector(command="install", repo_url=repo)
+    exit_code = 0
+
     # Handle default branch from CI_DEFAULT_BRANCH
     if not branches:
         default_branch = os.environ.get('CI_DEFAULT_BRANCH')
         if default_branch:
             branches = (default_branch,)
         else:
-            raise CLIParamsError('Branch is required. Use -b/--branch or set CI_DEFAULT_BRANCH environment variable')
+            msg = 'Branch is required. Use -b/--branch or set CI_DEFAULT_BRANCH environment variable'
+            collector.add_error(msg)
+            logger.error(msg)
+            exit_code = 1
+            collector.exit_code = exit_code
+            report = collector.build()
+            write_report(report, Path(report_path))
+            print(render_text(report))
+            sys.exit(exit_code)
 
     common_params = {
         'gears': ', '.join(map(str, gears)),
@@ -283,14 +304,37 @@ def install_command(
         is_insecure=is_insecure,
         registry_url=registry_url,
     )
-    install(
-        gears, sources, repo, branches, token, extras=extras,
-        commit_message=message, username=username, user_email=email,
-        registry=registry, is_skip_force_rollback=is_skip_force_rollback,
-        is_skip_project_description=is_skip_project_description,
-        is_skip_project_icon=is_skip_project_icon,
-        is_autoheal=is_autoheal, is_force=is_force
-    )
+    try:
+        install(
+            gears, sources, repo, branches, token, extras=extras,
+            commit_message=message, username=username, user_email=email,
+            registry=registry, is_skip_force_rollback=is_skip_force_rollback,
+            is_skip_project_description=is_skip_project_description,
+            is_skip_project_icon=is_skip_project_icon,
+            is_autoheal=is_autoheal, is_force=is_force,
+            report_collector=collector,
+        )
+    except SystemExit as e:
+        exit_code = e.code if isinstance(e.code, int) else 1
+        if not collector.errors:
+            collector.add_error(f"Exited with code {exit_code}")
+        sys.exit(exit_code)
+    except KeyboardInterrupt:
+        exit_code = 1
+        if not collector.errors:
+            collector.add_error("Run interrupted by user")
+        logger.error("Run interrupted by user")
+        sys.exit(exit_code)
+    except Exception as e:
+        collector.add_error(str(e))
+        logger.error(str(e))
+        exit_code = 1
+        sys.exit(exit_code)
+    finally:
+        collector.exit_code = exit_code
+        report = collector.build()
+        write_report(report, Path(report_path))
+        print(render_text(report))
 
 
 @click.command(name='uninstall', cls=ExtraCommand)
@@ -384,6 +428,11 @@ def install_command(
     help='Forced uninstallation: change of files, CI/CD variables as specified in gear'
 )
 @click.option('--debug', 'is_debug', is_flag=True, default=False, help='Show debug level messages')
+@click.option(
+    '--report-path', 'report_path', type=str, default=str(DEFAULT_REPORT_PATH),
+    show_default=True, envvar='GSF_REPORT_PATH',
+    help='Path to write the machine-readable execution report JSON',
+)
 def uninstall_command(
         gears: tuple[HookSpec, ...], repo: str,
         branches: tuple[str, ...], token: str, extras: tuple[ExtraParam, ...], extras_external: tuple[ExtraParam],
@@ -393,6 +442,7 @@ def uninstall_command(
         is_skip_project_description: bool, is_skip_project_icon: bool,
         is_force: bool, is_debug: bool,
         gear_names: tuple[str, ...],
+        report_path: str,
         *args, **kwargs  # dont delete, these parameters for plugin manager
     ):
     """ Uninstall gears from branches in repository
@@ -415,13 +465,24 @@ def uninstall_command(
     credentials = resolve_credentials(registry_username, registry_password)
     banner(version=__version__, output_func=logger.info)
 
+    collector = ReportCollector(command="uninstall", repo_url=repo)
+    exit_code = 0
+
     # Handle default branch from CI_DEFAULT_BRANCH
     if not branches:
         default_branch = os.environ.get('CI_DEFAULT_BRANCH')
         if default_branch:
             branches = (default_branch,)
         else:
-            raise CLIParamsError('Branch is required. Use -b/--branch or set CI_DEFAULT_BRANCH environment variable')
+            msg = 'Branch is required. Use -b/--branch or set CI_DEFAULT_BRANCH environment variable'
+            collector.add_error(msg)
+            logger.error(msg)
+            exit_code = 1
+            collector.exit_code = exit_code
+            report = collector.build()
+            write_report(report, Path(report_path))
+            print(render_text(report))
+            sys.exit(exit_code)
 
     common_params = {
         'gears': ', '.join(map(str, gears)) if gears else
@@ -458,13 +519,36 @@ def uninstall_command(
         is_insecure=is_insecure,
         registry_url=registry_url,
     )
-    uninstall(
-        gears, repo, branches, token, extras=extras,
-        commit_message=message, username=username, user_email=email,
-        registry=registry, is_skip_project_description=is_skip_project_description,
-        is_skip_project_icon=is_skip_project_icon, is_force=is_force,
-        gear_names=gear_names
-    )
+    try:
+        uninstall(
+            gears, repo, branches, token, extras=extras,
+            commit_message=message, username=username, user_email=email,
+            registry=registry, is_skip_project_description=is_skip_project_description,
+            is_skip_project_icon=is_skip_project_icon, is_force=is_force,
+            gear_names=gear_names,
+            report_collector=collector,
+        )
+    except SystemExit as e:
+        exit_code = e.code if isinstance(e.code, int) else 1
+        if not collector.errors:
+            collector.add_error(f"Exited with code {exit_code}")
+        sys.exit(exit_code)
+    except KeyboardInterrupt:
+        exit_code = 1
+        if not collector.errors:
+            collector.add_error("Run interrupted by user")
+        logger.error("Run interrupted by user")
+        sys.exit(exit_code)
+    except Exception as e:
+        collector.add_error(str(e))
+        logger.error(str(e))
+        exit_code = 1
+        sys.exit(exit_code)
+    finally:
+        collector.exit_code = exit_code
+        report = collector.build()
+        write_report(report, Path(report_path))
+        print(render_text(report))
 
 
 @click.command(name='list')
@@ -569,7 +653,11 @@ def template_command(
         is_insecure=is_insecure,
         registry_url=registry_url,
     )
-    show_template(gears, extravars, registry=registry, directory=directory, output_file=output_file)
+    try:
+        show_template(gears, extravars, registry=registry, directory=directory, output_file=output_file)
+    except Exception as e:
+        logger.error(str(e))
+        sys.exit(1)
 
 
 @click.group()
